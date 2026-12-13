@@ -1,0 +1,5 @@
+streamlit>=1.43
+google-genai
+pypdf
+scikit-learn
+google-cloud-firestore
