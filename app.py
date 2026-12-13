@@ -3,19 +3,21 @@ import json
 import os
 import pickle
 import re
+import time
 from datetime import datetime, timedelta, timezone
 
 import streamlit as st
 import streamlit.components.v1 as components
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from pypdf import PdfReader
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 API_KEY = ""  # <-- paste your Gemini key between the quotes (local testing only)
 MODEL = "gemini-3.5-flash-lite"
-SOLVE_MODEL = "gemini-4-hydrogen"  # for harder math/physics, try a stronger model name from aistudio.google.com
+SOLVE_MODEL = "gemini-4-hydrogen"  # strong model for solving
+BACKUP_MODEL = "gemini-3.8-flash"  # used if the strong model is busy or fails
 BOOKS_DIR = "books"
 
 st.set_page_config(page_title="Book Bot", page_icon="📚")
@@ -132,13 +134,28 @@ if not api_key:
 client = genai.Client(api_key=api_key)
 
 
+def solve_with_fallback(contents):
+    """Try the strong model, retry once, then use backup models if Google has errors."""
+    tries = [(SOLVE_MODEL, 0), (SOLVE_MODEL, 3), (BACKUP_MODEL, 0), (MODEL, 0)]
+    last = None
+    for model, wait in tries:
+        try:
+            if wait:
+                time.sleep(wait)
+            return client.models.generate_content(model=model, contents=contents).text
+        except errors.APIError as e:
+            last = e
+            print(f"Model {model} failed: {e}", flush=True)
+    raise last
+
+
 # ---------- load books once (slow part is saved on disk) ----------
 CACHE_FILE = "chunks_cache.pkl"
 
 
 def extract_chunks():
     paths = sorted(glob.glob(f"{BOOKS_DIR}/*.pdf"))
-    signature = [(p, os.path.getsize(p), int(os.path.getmtime(p))) for p in paths]
+    signature = [(p, os.path.getsize(p)) for p in paths]  # no date: it changes on GitHub/cloud
 
     # reuse the saved result if the books did not change
     if os.path.exists(CACHE_FILE):
@@ -341,7 +358,7 @@ PROBLEM:
 {question}"""
 
         with st.spinner("Solving..."):
-            ans = client.models.generate_content(model=SOLVE_MODEL, contents=full_prompt).text
+            ans = solve_with_fallback(full_prompt)
 
         m = re.search(r"```mermaid\s*(.*?)```", ans, re.S)
         text_part = re.sub(r"```mermaid.*?```", "", ans, flags=re.S).strip()
